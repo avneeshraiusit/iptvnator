@@ -52,7 +52,8 @@ export function useCatalog(
     data: UserData,
     finishFocus: () => void,
     sort: CatalogSort,
-    reportConnection: (message: string) => void = () => undefined
+    reportConnection: (message: string) => void = () => undefined,
+    restoreItemId = ''
 ) {
     const active = ['movies', 'series', 'search', 'live'].includes(route.view);
     const key = JSON.stringify([
@@ -214,10 +215,32 @@ export function useCatalog(
         previewNext.current = undefined;
         request.current = false;
         if (!active || !ready) return;
+        const previous = snapshot.current;
         if (
-            snapshot.current.key === key &&
-            snapshot.current.catalog.items.length &&
-            !snapshot.current.catalog.movieLoading
+            previous.key === key &&
+            previous.catalog.movieLoading &&
+            previous.catalog.items.some((item) => item.id === restoreItemId)
+        ) {
+            // Back from a preview card: the transfer was cancelled for playback.
+            // Keep the browsed pages, not an in-flight total or a stale load-more callback.
+            setState({
+                ...previous,
+                busy: false,
+                more: false,
+                catalog: {
+                    ...previous.catalog,
+                    movieLoading: false,
+                    moviePartial: true,
+                    total: previous.catalog.items.length,
+                },
+            });
+            finishFocus();
+            return;
+        }
+        if (
+            previous.key === key &&
+            previous.catalog.items.length &&
+            !previous.catalog.movieLoading
         ) {
             setState((s) => ({ ...s, busy: false }));
             finishFocus();

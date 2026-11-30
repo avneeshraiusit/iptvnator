@@ -296,9 +296,7 @@ test('a saved portal explains, without retrying, that the home server it used is
     ).toHaveCount(0);
 });
 
-test('a device provider service found over Luna carries Stalker without a home server', async ({
-    page,
-}) => {
+async function installDeviceBridge(page: Page) {
     // The web backend stands in for the webOS JS service: both serve the
     // same provider routes. The stub answers like the Luna bus on a TV.
     await page.addInitScript(
@@ -330,6 +328,79 @@ test('a device provider service found over Luna carries Stalker without a home s
         },
         { port: tvPorts.backend }
     );
+}
+
+test('Back from a streaming movie preview restores the selected card without downloading the list again', async ({
+    page,
+}) => {
+    await installDeviceBridge(page);
+    let lists = 0;
+    let browse = false;
+    await page.exposeFunction('movieListRequested', () => {
+        if (browse) lists++;
+        return browse;
+    });
+    await page.addInitScript(() => {
+        const fetchProvider = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = new URL(
+                input instanceof Request ? input.url : String(input),
+                location.href
+            );
+            if (
+                url.pathname !== '/xtream' ||
+                url.searchParams.get('action') !== 'get_vod_streams'
+            )
+                return fetchProvider(input, init);
+            // Home preloads movies too. Leave its cache empty before opening Movies.
+            if (
+                !(await (
+                    window as unknown as {
+                        movieListRequested(): Promise<boolean>;
+                    }
+                ).movieListRequested())
+            )
+                return Response.json({ status: 503 });
+            return new Response(
+                new ReadableStream({
+                    start(controller) {
+                        controller.enqueue(
+                            new TextEncoder().encode(
+                                '[{"stream_id":7,"name":"First fixture"},{"stream_id":8,"name":"Second fixture"}'
+                            )
+                        );
+                    },
+                }),
+                {
+                    headers: {
+                        'Content-Type': 'application/vnd.iptvnator.movies+json',
+                    },
+                }
+            );
+        };
+    });
+    await start(page);
+    await addSource(page, 'xtream', { backend: '' });
+    browse = true;
+    await nav(page, 'Movies');
+    const card = page.getByRole('button', { name: /Second fixture/ });
+    await expect(card).toBeVisible();
+    const before = lists;
+    await card.click();
+    await page.locator('[data-focus="detail-back"]').click();
+    await expect(
+        page.getByText('Partial movie list.', { exact: false })
+    ).toBeVisible();
+    await expect(card).toBeFocused();
+    expect(lists).toBe(before);
+    await page.getByRole('button', { name: 'Retry movie list' }).click();
+    await expect.poll(() => lists).toBeGreaterThan(before);
+});
+
+test('a device provider service found over Luna carries Stalker without a home server', async ({
+    page,
+}) => {
+    await installDeviceBridge(page);
     const tokens: (string | undefined)[] = [];
     page.on('request', (request) => {
         if (request.url().startsWith(`${backend}/stalker?`))

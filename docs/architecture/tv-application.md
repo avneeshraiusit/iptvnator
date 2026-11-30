@@ -108,6 +108,8 @@ selected sort applies when the stream stops. The app skips individually framed
 invalid entries. If it loses framing, the connection drops, or the decoded size
 limit is hit, it keeps verified titles and labels the result partial. It never
 guesses the end of an unfinished movie or automatically downloads every category.
+Opening a preview card cancels the transfer so it does not compete with playback.
+Back restores the browsed cards and focus; retry explicitly reloads the directory.
 The device service only streams raw rows to clients requesting the movie-list
 media type; its ordinary JSON reply and the optional home server are unchanged.
 If the whole movie list is unreadable and no usable titles have arrived, the TV

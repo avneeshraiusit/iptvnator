@@ -25,6 +25,7 @@ async function download(
     const cancel = () => deadline.abort();
     signal.addEventListener('abort', cancel);
     const timer = setTimeout(cancel, timeoutMs);
+    let readingBody = false;
     try {
         const response = await fetch(url, {
             signal: deadline.signal,
@@ -32,6 +33,7 @@ async function download(
             cache: 'no-store',
         });
         if (!response.ok) throw new ProviderRequestError(response.status, true);
+        readingBody = true;
         return await response.text();
     } catch (error) {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -39,7 +41,14 @@ async function download(
         // Network, TLS, cross-origin refusal or the deadline.
         throw new ProviderRequestError(
             deadline.signal.aborted ? 504 : 502,
-            true
+            true,
+            false,
+            false,
+            deadline.signal.aborted
+                ? 'timeout'
+                : readingBody
+                  ? 'incomplete'
+                  : undefined
         );
     } finally {
         clearTimeout(timer);

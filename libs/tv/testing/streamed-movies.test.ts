@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
     createProvider,
     DeviceServiceTransport,
+    DirectProviderTransport,
     MovieCategoryBrowseError,
 } from '@iptvnator/tv/data-access';
 import { XTREAM_MOVIE_STREAM_TYPE } from '@iptvnator/shared/interfaces/provider-gateway';
@@ -73,6 +74,39 @@ const row = (id: number) => ({
     name: `Film ${id}`,
     category_id: '1',
     added: String(id + 1700000000),
+});
+
+test('a direct movie reply interrupted after its headers offers a smaller category list', async (t) => {
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+        const query = new URL(url).searchParams;
+        if (query.get('action') === 'get_vod_categories')
+            return Response.json([
+                { category_id: '1', category_name: 'Films' },
+            ]);
+        if (query.get('category_id') === '1') return Response.json([row(7)]);
+        return new Response(
+            new ReadableStream({
+                start(controller) {
+                    controller.error(new TypeError('Transfer interrupted'));
+                },
+            })
+        );
+    });
+    const client = createProvider(
+        source,
+        new DirectProviderTransport(),
+        async () => undefined
+    );
+    const signal = new AbortController().signal;
+    await assert.rejects(
+        client.catalog('movie', '', 0, '', signal),
+        MovieCategoryBrowseError
+    );
+    const scoped = await client.catalog('movie', '1', 0, '', signal);
+    assert.deepEqual(
+        scoped.items.map((item) => item.providerId),
+        ['7']
+    );
 });
 
 test('categories and playable movies arrive before EOF; a balanced malformed record is skipped and later pages survive', async (t) => {

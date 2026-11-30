@@ -202,7 +202,8 @@ export function useContent(
         route.kind === 'movie' || route.kind === 'series'
             ? sorts[route.kind]
             : 'provider',
-        setError
+        setError,
+        pendingFocus.current
     );
     return {
         ...catalog,

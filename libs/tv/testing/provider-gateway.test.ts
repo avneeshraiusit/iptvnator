@@ -138,7 +138,9 @@ test('direct failures are provider errors; the caller abort stays an abort', asy
     await assert.rejects(
         transport.request(xtream, 'xtream', {}, signal()),
         (error: unknown) =>
-            error instanceof ProviderRequestError && error.status === 502
+            error instanceof ProviderRequestError &&
+            error.status === 502 &&
+            !error.reason
     );
     const aborted = new AbortController();
     aborted.abort();
