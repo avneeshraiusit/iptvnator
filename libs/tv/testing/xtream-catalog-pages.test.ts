@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createProvider, ProviderTransport } from '@iptvnator/tv/data-access';
+import {
+    createProvider,
+    MovieCategoryBrowseError,
+    ProviderRequestError,
+    ProviderTransport,
+} from '@iptvnator/tv/data-access';
 import type { Source } from '@iptvnator/tv/util';
 
 const source: Source = {
@@ -27,6 +32,7 @@ function provider(initialCategories = categories) {
     const actions: string[] = [];
     const reads = { title: 0, artwork: 0 };
     let currentCategories = initialCategories;
+    let categoryFailure: Error | undefined;
     const movies = rows.map((row) => ({
         ...row,
         get name() {
@@ -46,8 +52,10 @@ function provider(initialCategories = categories) {
         ) {
             actions.push(String(params.action));
             if (params.action === 'get_vod_streams') return movies;
-            if (params.action === 'get_vod_categories')
+            if (params.action === 'get_vod_categories') {
+                if (categoryFailure) throw categoryFailure;
                 return currentCategories;
+            }
             return [];
         }
     }
@@ -61,6 +69,9 @@ function provider(initialCategories = categories) {
         reads,
         setCategories(next: typeof categories) {
             currentCategories = next;
+        },
+        failCategories(error?: Error) {
+            categoryFailure = error;
         },
     };
 }
@@ -152,6 +163,29 @@ test('Xtream catalog pages use the latest category names on cached rows', async 
     assert.equal(reads.title, second.items.length);
 });
 
+test('movie category failures preserve titles, paging and recovery without re-downloading the list', async () => {
+    const { client, actions, failCategories } = provider();
+    const signal = new AbortController().signal;
+    failCategories(new Error('Category service unavailable'));
+    const first = await client.catalog('movie', '', 0, '', signal);
+    const second = await client.catalog('movie', '', 1, '', signal);
+    assert.equal(first.categoryNamesUnavailable, true);
+    assert.equal(first.total, 150);
+    assert.equal(first.items.length, 60);
+    assert.equal(second.items.length, 60);
+    assert.notEqual(first.items[0].id, second.items[0].id);
+    assert.deepEqual(actions, ['get_vod_streams', 'get_vod_categories']);
+    failCategories();
+    const recovered = await client.catalog('movie', '2', 0, '', signal);
+    assert.equal(recovered.categoryNamesUnavailable, undefined);
+    assert.equal(recovered.items[0].categoryName, 'Two');
+    failCategories(new Error('Temporary failure'));
+    const cached = await client.catalog('movie', '2', 0, '', signal);
+    assert.equal(cached.categoryNamesUnavailable, true);
+    assert.equal(cached.items[0].categoryName, 'Two');
+    assert.equal(actions.filter((a) => a === 'get_vod_streams').length, 1);
+});
+
 test('Xtream catalog order reuse can be turned off', async () => {
     const previousWindow = globalThis.window;
     Object.assign(globalThis, {
@@ -164,6 +198,7 @@ test('Xtream catalog order reuse can be turned off', async () => {
             },
         },
     });
+
     try {
         const { client, reads } = provider();
         const signal = new AbortController().signal;
@@ -176,5 +211,106 @@ test('Xtream catalog order reuse can be turned off', async () => {
         );
     } finally {
         Object.assign(globalThis, { window: previousWindow });
+    }
+});
+
+test('a broken full VOD list can be browsed by category without downloading every category or retrying all', async () => {
+    const calls: string[] = [];
+    let breakSecond = true;
+    class Transport extends ProviderTransport {
+        async request(
+            _source: Source,
+            _route: 'xtream' | 'stalker' | 'parse',
+            params: Record<string, string | number>
+        ) {
+            calls.push(`${params.action}:${params.category_id ?? 'all'}`);
+            if (params.action === 'get_vod_categories') return categories;
+            if (
+                !params.category_id ||
+                (params.category_id === '2' && breakSecond)
+            )
+                throw new ProviderRequestError(
+                    502,
+                    true,
+                    false,
+                    false,
+                    'incomplete'
+                );
+            // Some panels omit the category on scoped rows; others return unrelated rows too.
+            return rows
+                .filter((r) => r.category_id === params.category_id)
+                .map((r) => ({ ...r, category_id: '' }))
+                .concat([{ ...rows[0], category_id: 'other' }]);
+        }
+    }
+    const client = createProvider(
+        source,
+        new Transport('https://backend.invalid'),
+        async () => undefined
+    );
+    const signal = new AbortController().signal;
+    const browse = (category: string, page = 0, query = '') =>
+        client.catalog('movie', category, page, query, signal, 'title');
+    const choose = (e: unknown) =>
+        e instanceof MovieCategoryBrowseError && e.categories.length === 2;
+    await assert.rejects(browse(''), choose);
+    await assert.rejects(browse(''), choose);
+    const first = await browse('1');
+    assert.equal(first.total, 75);
+    assert.equal(first.movieCategoryOnly, true);
+    assert.equal(first.items[0].categoryName, 'One');
+    assert.equal(first.items[0].category, '1');
+    const next = await browse('1', 1);
+    const names = first.items.concat(next.items).map((r) => r.title);
+    assert.deepEqual(
+        names,
+        rows
+            .filter((r) => r.category_id === '1')
+            .map((r) => r.name)
+            .sort()
+    );
+    assert.equal((await browse('1', 0, names[0])).items.length, 1);
+    await assert.rejects(browse('2'), choose);
+    breakSecond = false;
+    assert.equal((await browse('2')).items[0].categoryName, 'Two');
+    assert.deepEqual(calls, [
+        'get_vod_streams:all',
+        'get_vod_categories:all',
+        'get_vod_streams:1',
+        'get_vod_streams:2',
+        'get_vod_streams:2',
+    ]);
+});
+
+test('a refused full directory is not retried by category, and missing categories do not turn a broken list into an empty one', async () => {
+    for (const status of [403, 413]) {
+        const error = new ProviderRequestError(status, true);
+        const actions: string[] = [];
+        class Transport extends ProviderTransport {
+            async request(
+                _source: Source,
+                _route: 'xtream' | 'stalker' | 'parse',
+                params: Record<string, string | number>
+            ) {
+                actions.push(String(params.action));
+                if (params.action === 'get_vod_streams') throw error;
+                return [];
+            }
+        }
+        const client = createProvider(
+            source,
+            new Transport('https://backend.invalid'),
+            async () => undefined
+        );
+        await assert.rejects(
+            client.catalog('movie', '', 0, '', new AbortController().signal),
+            (e) => e === error
+        );
+        assert.deepEqual(
+            actions,
+            status === 403
+                ? ['get_vod_streams']
+                : ['get_vod_streams', 'get_vod_categories']
+        );
     }
 });

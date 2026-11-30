@@ -12,8 +12,22 @@ export interface XtreamConnection {
 }
 export type XtreamWireRequest = (
     params: Record<string, string | number>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    onRows?: (batch: Record<string, unknown>[]) => void
 ) => Promise<unknown>;
+/** The provider answered, but this account cannot stream; retrying will not help. */
+export class XtreamAccountError extends Error {
+    constructor(readonly reason: 'expired' | 'disabled' | 'rejected') {
+        super(
+            reason === 'expired'
+                ? 'Xtream subscription has expired.'
+                : reason === 'disabled'
+                  ? 'Xtream account is disabled.'
+                  : 'Xtream did not accept the username and password.'
+        );
+        this.name = 'XtreamAccountError';
+    }
+}
 /** Framework-free wire client. The host chooses and owns its transport. */
 export class XtreamClient extends XtreamEpgNormalizer {
     timezone?: string;
@@ -40,8 +54,27 @@ export class XtreamClient extends XtreamEpgNormalizer {
                 user_info?: { allowed_output_formats?: string[] };
             };
             if (result?.user_info) {
-                if (resolveXtreamPortalStatus(result) !== 'active')
-                    throw new Error('Xtream account is inactive or expired.');
+                const status = resolveXtreamPortalStatus(result);
+                if (status === 'unavailable')
+                    throw new Error(
+                        'Xtream did not return valid account information.'
+                    );
+                const auth = result.user_info.auth;
+                const stated = String(result.user_info.status ?? '')
+                    .trim()
+                    .toLowerCase();
+                // A stated account state names the cause. Panels answer auth 0
+                // alone for a wrong login, and for some disabled accounts.
+                if (status !== 'active')
+                    throw new XtreamAccountError(
+                        status === 'expired' || stated === 'expired'
+                            ? 'expired'
+                            : stated && stated !== 'active'
+                              ? 'disabled'
+                              : auth === 0 || auth === '0' || auth === false
+                                ? 'rejected'
+                                : 'disabled'
+                    );
                 this.timezone = resolveXtreamServerTimezone(
                     (
                         result as unknown as {
@@ -60,17 +93,18 @@ export class XtreamClient extends XtreamEpgNormalizer {
     request(
         action: string,
         params: Record<string, string | number>,
-        signal: AbortSignal
+        signal: AbortSignal,
+        onRows?: (batch: Record<string, unknown>[]) => void
     ) {
-        return this.send(
-            {
-                ...(action ? { action } : {}),
-                username: this.connection.username?.trim() ?? '',
-                password: this.connection.password?.trim() ?? '',
-                ...params,
-            },
-            signal
-        );
+        const requestParams = {
+            ...(action ? { action } : {}),
+            username: this.connection.username?.trim() ?? '',
+            password: this.connection.password?.trim() ?? '',
+            ...params,
+        };
+        return onRows
+            ? this.send(requestParams, signal, onRows)
+            : this.send(requestParams, signal);
     }
     stream(
         kind: 'live' | 'movie' | 'series',

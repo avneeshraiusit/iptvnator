@@ -82,6 +82,10 @@ export interface Catalog {
     page: number;
     pageSize?: number;
     categories: Category[];
+    categoryNamesUnavailable?: boolean;
+    movieCategoryOnly?: boolean;
+    movieLoading?: boolean;
+    moviePartial?: boolean;
 }
 export interface Program {
     title: string;
@@ -109,7 +113,8 @@ export interface ProviderClient {
         page: number,
         query: string,
         signal: AbortSignal,
-        sort?: CatalogSort
+        sort?: CatalogSort,
+        preview?: (catalog: Catalog, next?: () => void) => void
     ): Promise<Catalog>;
     details(item: Media, signal: AbortSignal): Promise<Media>;
     episodes(item: Media, signal: AbortSignal): Promise<Media[]>;

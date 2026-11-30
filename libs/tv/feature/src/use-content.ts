@@ -6,6 +6,7 @@ import {
     Media,
     Program,
     ProviderClient,
+    type UserData,
 } from '@iptvnator/tv/util';
 import { restoreFocus } from '@iptvnator/tv/ui';
 import type { Route } from './navigation';
@@ -19,10 +20,11 @@ export function useContent(
     epgEnabled: boolean,
     setError: (s: string) => void,
     pendingFocus: { current: string },
-    sourceId: string,
+    data: UserData,
     pendingScroll: { current?: number },
     sorts: CatalogSortPreferences
 ) {
+    const sourceId = data.activeId;
     const key = JSON.stringify([
         sourceId,
         route.view,
@@ -195,12 +197,13 @@ export function useContent(
         route,
         provider,
         ready,
-        sourceId,
+        data,
         finishFocus,
         route.kind === 'movie' || route.kind === 'series'
             ? sorts[route.kind]
             : 'provider',
-        setError
+        setError,
+        pendingFocus.current
     );
     return {
         ...catalog,

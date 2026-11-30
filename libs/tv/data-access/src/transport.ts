@@ -1,14 +1,22 @@
+import {
+    PROVIDER_GATEWAY_TOKEN_REJECTED,
+    XTREAM_MOVIE_STREAM_TYPE,
+} from '@iptvnator/shared/interfaces/provider-gateway';
+import {
+    PartialMovieListError,
+    readMovieArray,
+    type MovieBatch,
+} from './movie-array-stream';
 import { httpUrl, Source } from '@iptvnator/tv/util';
-export class ProviderRequestError extends Error {
-    constructor(
-        readonly status: number,
-        readonly upstream = false,
-        readonly missingTarget = false
-    ) {
-        super('Provider request failed. Check the source and backend.');
-    }
-}
-export class ProviderTransport {
+import {
+    PROVIDER_CLIENT_TIMEOUT_MS,
+    providerClientTimeout,
+    ProviderGateway,
+    ProviderRequestError,
+    ProviderRoute,
+} from './gateway';
+/** Provider routes of an IPTVnator backend: a home server or a device service. */
+export class ProviderTransport implements ProviderGateway {
     private targets = new Map<string, string>();
     constructor(
         readonly backend: string,
@@ -20,9 +28,10 @@ export class ProviderTransport {
         url: string,
         signal: AbortSignal,
         {
-            timeoutMs = 35_000,
+            timeoutMs = PROVIDER_CLIENT_TIMEOUT_MS.portal,
+            onRows,
             ...init
-        }: RequestInit & { timeoutMs?: number } = {}
+        }: RequestInit & { timeoutMs?: number; onRows?: MovieBatch } = {}
     ): Promise<unknown> {
         const controller = new AbortController();
         const cancel = () => controller.abort();
@@ -39,20 +48,40 @@ export class ProviderTransport {
                         ? { Authorization: `Bearer ${this.accessToken}` }
                         : {}),
                     ...init?.headers,
+                    ...(onRows ? { Accept: XTREAM_MOVIE_STREAM_TYPE } : {}),
                 },
             });
             if (!response.ok) {
                 const body =
-                    response.status === 404
+                    response.status === 404 || response.status === 401
                         ? await response.json().catch(() => null)
                         : null;
                 throw new ProviderRequestError(
                     response.status,
                     false,
-                    body?.message === 'Provider target not found'
+                    body?.message === 'Provider target not found',
+                    body?.code === PROVIDER_GATEWAY_TOKEN_REJECTED.code
                 );
             }
-            const value = await response.json();
+            if (
+                onRows &&
+                response.headers?.get('content-type') ===
+                    XTREAM_MOVIE_STREAM_TYPE
+            )
+                return {
+                    payload: await readMovieArray(response, signal, onRows),
+                };
+            const value = await response.json().catch((error: unknown) => {
+                if (controller.signal.aborted) throw error;
+                // The reply broke off: the provider failed, not the gateway.
+                throw new ProviderRequestError(
+                    502,
+                    true,
+                    false,
+                    false,
+                    error instanceof SyntaxError ? 'invalid-json' : 'incomplete'
+                );
+            });
             if (
                 value?.type === 'ERROR' ||
                 value?.status >= 400 ||
@@ -60,9 +89,26 @@ export class ProviderTransport {
             )
                 throw new ProviderRequestError(
                     Number(value?.status) || 502,
-                    true
+                    true,
+                    false,
+                    false,
+                    value?.code === 'ETIMEDOUT' ? 'timeout' : undefined
                 );
             return value;
+        } catch (error) {
+            if (
+                controller.signal.aborted &&
+                !signal.aborted &&
+                !(error instanceof PartialMovieListError)
+            )
+                throw new ProviderRequestError(
+                    504,
+                    false,
+                    false,
+                    false,
+                    'timeout'
+                );
+            throw error;
         } finally {
             clearTimeout(timer);
             signal.removeEventListener('abort', cancel);
@@ -86,10 +132,11 @@ export class ProviderTransport {
     }
     async request(
         source: Source,
-        route: 'xtream' | 'stalker' | 'parse',
+        route: ProviderRoute,
         params: Record<string, string | number>,
         signal: AbortSignal,
         endpoint = source.endpoint ?? source.url,
+        onRows?: MovieBatch,
         repaired = false
     ): Promise<unknown> {
         const targetId = await this.target(endpoint, signal);
@@ -105,7 +152,7 @@ export class ProviderTransport {
             result = (await this.json(
                 `${this.backend.replace(/\/$/, '')}/${route}?${query}`,
                 signal,
-                { timeoutMs: route === 'parse' ? 310_000 : undefined }
+                { timeoutMs: providerClientTimeout(route, params), onRows }
             )) as { payload?: unknown };
         } catch (error) {
             if (
@@ -123,6 +170,7 @@ export class ProviderTransport {
                     params,
                     signal,
                     endpoint,
+                    onRows,
                     true
                 );
             }

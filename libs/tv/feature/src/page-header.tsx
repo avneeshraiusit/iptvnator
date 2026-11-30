@@ -47,6 +47,10 @@ export function PageHeader({
                             {count}{' '}
                             {tv.route.kind === 'live' ? 'channel' : 'title'}
                             {count === 1 ? '' : 's'}
+                            {view !== 'favorites' &&
+                            (tv.catalog.movieLoading || tv.catalog.moviePartial)
+                                ? ' loaded'
+                                : ''}
                         </span>
                     ) : null}
                 </div>

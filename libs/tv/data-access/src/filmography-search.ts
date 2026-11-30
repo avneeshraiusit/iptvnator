@@ -126,7 +126,7 @@ export async function findFilmographyTitle(
                         if (score !== null) hits.set(item.id, { item, score });
                     });
                     if (!catalog.items.length || seen.size >= catalog.total) {
-                        complete = true;
+                        complete = !catalog.moviePartial;
                         break;
                     }
                     if (seen.size === before) break;
