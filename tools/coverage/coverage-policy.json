@@ -342,6 +342,12 @@
                 "reason": "Framework-free TV contracts use node:test. Percentage coverage is not integrated with the Jest-only Tier A collector; these tests remain an explicit validation gate without changing existing thresholds."
             },
             {
+                "name": "tv-webos-service",
+                "root": "apps/tv-webos-service",
+                "validationCommand": "pnpm nx test tv-webos-service",
+                "reason": "Node tests exercise the provider routes and run the bundled service against a local provider, outside the Jest coverage collector."
+            },
+            {
                 "name": "tv-e2e",
                 "root": "apps/tv-e2e",
                 "validationCommand": "pnpm nx e2e tv-e2e",
