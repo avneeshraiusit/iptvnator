@@ -8,7 +8,10 @@ import {
 } from 'node:http';
 import type { Server } from 'node:http';
 import { PassThrough } from 'node:stream';
-import { XTREAM_CLIENT_USER_AGENT } from '@iptvnator/shared/interfaces/provider-gateway';
+import {
+    XTREAM_CLIENT_USER_AGENT,
+    XTREAM_MOVIE_STREAM_TYPE,
+} from '@iptvnator/shared/interfaces/provider-gateway';
 import { createProviderService } from './server';
 import {
     UpstreamError,
@@ -202,6 +205,66 @@ test('Xtream requests carry only provider parameters and answer with action and 
     assert.deepEqual(service.calls[1].options.headers, {
         'User-Agent': XTREAM_CLIENT_USER_AGENT,
     });
+});
+
+test('only an opted-in movie list exposes records from an oversized reply before the cap', async (t) => {
+    let finish: (() => void) | undefined;
+    const first = '[{"stream_id":1,"name":"First"}';
+    const remainder = ',{"stream_id":2,"name":"' + 'x'.repeat(4096) + '"}]';
+    const url = await provider(t, (_req, res) => {
+        res.writeHead(200, {
+            'Content-Length': Buffer.byteLength(first + remainder),
+        });
+        res.write(first);
+        finish = () => res.end(remainder);
+    });
+    const service = await start(t, undefined, { real: true, maxBytes: 128 });
+    const targetId = await service.register(url);
+    const params = { targetId, action: 'get_vod_streams' };
+    const legacy = await service.get('xtream', params);
+    assert.deepEqual(legacy.body, {
+        message: 'Provider response exceeds the configured size limit',
+        status: 413,
+        code: 'PROVIDER_RESPONSE_TOO_LARGE',
+    });
+    const streamed = await fetch(
+        `${service.base}/xtream?${new URLSearchParams(params)}`,
+        {
+            headers: { ...auth, Accept: XTREAM_MOVIE_STREAM_TYPE },
+        }
+    );
+    assert.equal(
+        streamed.headers.get('content-type'),
+        XTREAM_MOVIE_STREAM_TYPE
+    );
+    assert.ok(streamed.body);
+    const reader = streamed.body.getReader();
+    assert.equal(new TextDecoder().decode((await reader.read()).value), first);
+    assert.ok(finish);
+    finish();
+    await assert.rejects(async () => {
+        while (!(await reader.read()).done) {
+            /* drain */
+        }
+    });
+});
+
+test('only the connected movie-list request gets extra idle time, not series or movie details', async (t) => {
+    const service = await start(t);
+    const targetId = await service.register('https://provider.example/');
+    for (const action of ['get_vod_streams', 'get_series', 'get_vod_info'])
+        await service.get('xtream', { targetId, action });
+    assert.deepEqual(
+        service.calls.map(({ options }) => [
+            options.connectedIdleMs,
+            options.timeoutMs,
+        ]),
+        [
+            [120_000, 30_000],
+            [undefined, 30_000],
+            [undefined, 30_000],
+        ]
+    );
 });
 
 test('Stalker identity travels in headers only, and failures answer HTTP 200 with the failure', async (t) => {

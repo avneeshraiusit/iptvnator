@@ -19,7 +19,11 @@ export interface UpstreamOptions {
     readonly headers?: Record<string, string>;
     /** Inactivity budget: connection, headers and each body chunk. */
     readonly timeoutMs: number;
+    /** Optional inactivity budget after connecting; includes gaps between chunks. */
+    readonly connectedIdleMs?: number;
     readonly maxBytes: number;
+    /** A streaming consumer can use complete records below maxBytes even when the declared length exceeds it. */
+    readonly keepBoundedPrefix?: boolean;
     readonly cancel: Cancellation;
 }
 
@@ -165,21 +169,33 @@ function requestOnce(
             // in the turn the body is handed over, so this waits for that.
             setImmediate(() => handed.emit('error', error));
         };
-        const touch = () => {
+        const touch = (budget = options.timeoutMs) => {
             if (ended) return;
             if (timer) clearTimeout(timer);
             timer = setTimeout(
                 () => fail(badGateway('Bad Gateway (ETIMEDOUT)', 'ETIMEDOUT')),
-                options.timeoutMs
+                budget
             );
         };
         const onCancel = () =>
             fail(new UpstreamError('Request cancelled', 499, 'CANCELLED'));
         options.cancel.on(onCancel);
         touch();
+        const connectedBudget = options.connectedIdleMs ?? options.timeoutMs;
+        if (options.connectedIdleMs !== undefined) {
+            request.once('socket', (socket) => {
+                const connected = () => touch(connectedBudget);
+                if (!socket.connecting) connected();
+                else
+                    socket.once(
+                        url.protocol === 'https:' ? 'secureConnect' : 'connect',
+                        connected
+                    );
+            });
+        }
         request.on('error', (error) => fail(transportError(error)));
         request.on('response', (response) => {
-            touch();
+            touch(connectedBudget);
             const status = response.statusCode ?? 0;
             const statusText = response.statusMessage ?? '';
             const redirect = REDIRECTS.indexOf(status) >= 0;
@@ -204,12 +220,33 @@ function requestOnce(
                 });
                 return;
             }
+            // If the decoded length is known, report 413 before beginning a
+            // successful JSON relay. For compressed/chunked replies count below.
+            const encoding = String(response.headers['content-encoding'] ?? '')
+                .trim()
+                .toLowerCase();
+            if (
+                !options.keepBoundedPrefix &&
+                (!encoding || encoding === 'identity') &&
+                Number(response.headers['content-length']) > options.maxBytes
+            ) {
+                response.on('error', () => undefined);
+                fail(
+                    new UpstreamError(
+                        'Provider response exceeds the configured size limit',
+                        413,
+                        'PROVIDER_RESPONSE_TOO_LARGE'
+                    )
+                );
+                return;
+            }
             let size = 0;
             const decodedBody = decoded(response);
             const handed = new PassThrough();
             source = decodedBody;
             body = handed;
-            response.on('data', touch);
+            const bodyActivity = () => touch(connectedBudget);
+            response.on('data', bodyActivity);
             response.on('aborted', () =>
                 fail(badGateway('Bad Gateway (ECONNRESET)', 'ECONNRESET'))
             );
@@ -229,7 +266,7 @@ function requestOnce(
             );
             decodedBody.on('end', stop);
             // A reader that keeps up is activity while backpressure pauses the provider.
-            handed.on('drain', touch);
+            handed.on('drain', bodyActivity);
             // Readers listen for failures themselves; a late one must not end the service.
             handed.on('error', () => undefined);
             decodedBody.pipe(handed);

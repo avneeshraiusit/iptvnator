@@ -1,4 +1,5 @@
 import type { Source } from '@iptvnator/tv/util';
+import type { MovieBatch } from './movie-array-stream';
 
 export type ProviderRoute = 'xtream' | 'stalker' | 'parse';
 
@@ -8,12 +9,14 @@ export type ProviderRoute = 'xtream' | 'stalker' | 'parse';
  * same values for the same provider response.
  */
 export interface ProviderGateway {
+    readonly incrementalMovies?: boolean;
     request(
         source: Source,
         route: ProviderRoute,
         params: Record<string, string | number>,
         signal: AbortSignal,
-        endpoint?: string
+        endpoint?: string,
+        onRows?: MovieBatch
     ): Promise<unknown>;
     /** Drops cached registrations; the next request starts afresh. */
     clear(): void;
@@ -59,9 +62,16 @@ export class ProviderRequestError extends Error {
         readonly upstream = false,
         readonly missingTarget = false,
         /** The gateway refused this client's token; no provider answered. */
-        readonly tokenRejected = false
+        readonly tokenRejected = false,
+        readonly reason?: 'timeout' | 'incomplete' | 'invalid-json'
     ) {
         super('Provider request failed. Check the source and backend.');
+    }
+}
+
+export class InvalidMovieListError extends Error {
+    constructor() {
+        super('Invalid movie list.');
     }
 }
 

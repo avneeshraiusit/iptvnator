@@ -74,7 +74,7 @@ export function useTv(video: { current: HTMLVideoElement | null }) {
         data.epg,
         reportConnection,
         pendingFocus,
-        data.activeId,
+        data,
         pendingScroll,
         data.catalogSort
     );

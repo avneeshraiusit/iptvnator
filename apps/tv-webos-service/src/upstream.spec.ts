@@ -192,6 +192,70 @@ test('a body is read as it arrives, and a reader that keeps up is not a silent p
     );
 });
 
+test('a connected catalog provider can prepare its list, but a stalled download still times out', async (t) => {
+    const base = await serve(t, (req, res) => {
+        if (req.url === '/stalled') {
+            res.write('[');
+            return;
+        }
+        if (req.url === '/headers-first') res.flushHeaders();
+        const partial = req.url === '/partial-array';
+        if (partial) res.write('[');
+        const timer = setTimeout(
+            () => res.end(partial ? '{"stream_id":7}]' : '[{"stream_id":7}]'),
+            300
+        );
+        res.once('close', () => clearTimeout(timer));
+    });
+    const budgets = { timeoutMs: 100, connectedIdleMs: 1500 };
+    for (const path of ['/slow-headers', '/headers-first', '/partial-array']) {
+        const response = await fetchUpstream(
+            `${base}${path}`,
+            options(budgets)
+        );
+        assert.deepEqual(JSON.parse(response.body.toString()), [
+            { stream_id: 7 },
+        ]);
+    }
+    await assert.rejects(
+        fetchUpstream(
+            `${base}/stalled`,
+            options({ timeoutMs: 100, connectedIdleMs: 200 })
+        ),
+        {
+            code: 'ETIMEDOUT',
+        }
+    );
+});
+
+test('a known oversize plain reply fails before its first byte; compressed lengths are not decoded lengths', async (t) => {
+    const base = await serve(t, (req, res) => {
+        if (req.url === '/large') {
+            res.writeHead(200, { 'Content-Length': 10240 });
+            res.flushHeaders();
+            return;
+        }
+        const compressed = gzipSync('[]');
+        res.writeHead(200, {
+            'Content-Encoding': 'gzip',
+            'Content-Length': compressed.length,
+        });
+        res.end(compressed);
+    });
+    await assert.rejects(
+        openUpstream(
+            `${base}/large`,
+            options({ maxBytes: 32, timeoutMs: 1000 })
+        ),
+        { status: 413, code: 'PROVIDER_RESPONSE_TOO_LARGE' }
+    );
+    const small = await fetchUpstream(
+        `${base}/small`,
+        options({ maxBytes: 2 })
+    );
+    assert.equal(small.body.toString(), '[]');
+});
+
 test('size, inactivity, refusal and cancellation end the request with backend-shaped errors', async (t) => {
     const closed: Record<string, Promise<unknown>> = {};
     const base = await serve(t, (req, res) => {

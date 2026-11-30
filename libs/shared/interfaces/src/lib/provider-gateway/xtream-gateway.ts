@@ -14,6 +14,8 @@ import {
 
 /** The IPTV player identity Electron sends when a source sets no User-Agent. */
 export { XTREAM_CLIENT_USER_AGENT };
+/** Opt-in loopback response for incremental TV movie browsing. Other replies retain their JSON envelope. */
+export const XTREAM_MOVIE_STREAM_TYPE = 'application/vnd.iptvnator.movies+json';
 
 /** Gateway control parameters, never forwarded to the Xtream API. */
 export const XTREAM_GATEWAY_CONTROL_KEYS: readonly string[] = [

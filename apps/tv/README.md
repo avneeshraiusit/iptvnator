@@ -117,7 +117,7 @@ pnpm nx run tv:package
 
 The command builds and verifies the TV app and its webOS provider service, then
 writes one package containing both to `dist/tv-package/`. With the current app
-manifest, the filename is `com.iptvnator.tv.prototype_0.1.25_all.ipk`. Use the
+manifest, the filename is `com.iptvnator.tv.prototype_0.1.29_all.ipk`. Use the
 filename printed by your build if its version differs.
 
 ### 3. Enable Developer Mode and connect your TV
@@ -145,7 +145,7 @@ Enter the passphrase shown on your TV when prompted. The example device name
 From the repository root, install the generated package and launch it:
 
 ```sh
-pnpm exec ares-install --device living-room-tv dist/tv-package/com.iptvnator.tv.prototype_0.1.25_all.ipk
+pnpm exec ares-install --device living-room-tv dist/tv-package/com.iptvnator.tv.prototype_0.1.29_all.ipk
 pnpm exec ares-launch --device living-room-tv com.iptvnator.tv.prototype
 ```
 

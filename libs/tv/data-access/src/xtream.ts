@@ -20,6 +20,8 @@ import {
 } from '@iptvnator/tv/util';
 import type { XtreamVodDetails } from '@iptvnator/shared/interfaces';
 import type { ProviderGateway } from './gateway';
+import { XtreamMovieCatalog } from './xtream-movie-catalog';
+import { moviePreview } from './movie-preview';
 
 function isCatalogOrderCacheEnabled(): boolean {
     try {
@@ -43,6 +45,7 @@ export class XtreamProvider implements ProviderClient {
     };
     private client: XtreamClient;
     private catalogs = new Map<string, Record<string, unknown>[]>();
+    private readonly movies: XtreamMovieCatalog;
     private readonly reuseCatalogOrder = isCatalogOrderCacheEnabled();
     private sortedRows?: {
         key: string;
@@ -53,8 +56,19 @@ export class XtreamProvider implements ProviderClient {
         private source: Source,
         transport: ProviderGateway
     ) {
-        this.client = new XtreamClient(source, (params, signal) =>
-            transport.request(source, 'xtream', params, signal)
+        this.client = new XtreamClient(source, (params, signal, onRows) =>
+            transport.request(
+                source,
+                'xtream',
+                params,
+                signal,
+                undefined,
+                onRows
+            )
+        );
+        this.movies = new XtreamMovieCatalog(
+            this.client,
+            transport.incrementalMovies
         );
     }
     async connect(signal: AbortSignal) {
@@ -95,26 +109,56 @@ export class XtreamProvider implements ProviderClient {
         page: number,
         query: string,
         signal: AbortSignal,
-        sort: CatalogSort = 'recent'
+        sort: CatalogSort = 'recent',
+        preview?: (catalog: Catalog, next?: () => void) => void
     ): Promise<Catalog> {
         const type = kind === 'movie' ? 'vod' : kind;
         let data = this.catalogs.get(type);
-        if (!data) {
-            data = rows(
-                await this.client.request(
-                    kind === 'series' ? 'get_series' : `get_${type}_streams`,
-                    {},
-                    signal
-                )
-            );
-            if (!signal.aborted) this.catalogs.set(type, data);
+        let categories: Catalog['categories'];
+        let notices: Pick<
+            Catalog,
+            'movieCategoryOnly' | 'categoryNamesUnavailable' | 'moviePartial'
+        > = {};
+        const progress =
+            kind === 'movie' && preview && page === 0
+                ? moviePreview(
+                      category,
+                      query,
+                      (row, label) => this.media(row, 'movie', label),
+                      preview
+                  )
+                : undefined;
+        if (kind === 'movie') {
+            try {
+                ({ data, categories, ...notices } = await this.movies.load(
+                    category,
+                    page,
+                    signal,
+                    progress?.receive
+                ));
+            } finally {
+                progress?.dispose();
+            }
+        } else {
+            if (!data) {
+                data = rows(
+                    await this.client.request(
+                        kind === 'series'
+                            ? 'get_series'
+                            : `get_${type}_streams`,
+                        {},
+                        signal
+                    )
+                );
+                if (!signal.aborted) this.catalogs.set(type, data);
+            }
+            categories = rows(
+                await this.client.request(`get_${type}_categories`, {}, signal)
+            ).map((r) => ({
+                id: text(r.category_id),
+                name: text(r.category_name),
+            }));
         }
-        const categories = rows(
-            await this.client.request(`get_${type}_categories`, {}, signal)
-        ).map((r) => ({
-            id: text(r.category_id),
-            name: text(r.category_name),
-        }));
         const order = kind === 'live' ? 'provider' : sort;
         const listKey = JSON.stringify([kind, category, query, order]);
         const cached = this.sortedRows;
@@ -142,14 +186,20 @@ export class XtreamProvider implements ProviderClient {
             if (
                 this.reuseCatalogOrder &&
                 !signal.aborted &&
-                this.catalogs.get(type) === data
+                (this.catalogs.get(type) === data || this.movies.owns(data))
             )
                 this.sortedRows = { key: listKey, data, order: sorted };
         }
         const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
+        const lastPage = progress
+            ? Math.max(
+                  0,
+                  Math.ceil(Math.min(sorted.length, progress.limit) / 60) - 1
+              )
+            : page;
         return {
             items: sorted
-                .slice(page * 60, (page + 1) * 60)
+                .slice(page * 60, (lastPage + 1) * 60)
                 .map((raw) =>
                     this.media(
                         raw,
@@ -158,8 +208,9 @@ export class XtreamProvider implements ProviderClient {
                     )
                 ),
             total: sorted.length,
-            page,
+            page: lastPage,
             categories,
+            ...notices,
         };
     }
     async details(item: Media, signal: AbortSignal): Promise<Media> {
@@ -284,6 +335,7 @@ export class XtreamProvider implements ProviderClient {
     }
     dispose() {
         this.catalogs.clear();
+        this.movies.clear();
         this.sortedRows = undefined;
     }
 }

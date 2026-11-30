@@ -7,6 +7,7 @@ import {
 } from './gateway';
 import { lunaSubscribe, type LunaReply } from './luna';
 import { ProviderTransport } from './transport';
+import type { MovieBatch } from './movie-array-stream';
 
 /** A provider service on this device that serves the backend provider routes over loopback. */
 export interface DeviceService {
@@ -149,6 +150,7 @@ const relocatable = (error: unknown) =>
 
 /** Provider routes through the device service; a restarted service is located once more. */
 export class DeviceServiceTransport implements ProviderGateway {
+    readonly incrementalMovies = true;
     private transport?: { key: string; value: ProviderTransport };
     constructor(private readonly locator: DeviceServiceLocator) {}
     async request(
@@ -157,6 +159,7 @@ export class DeviceServiceTransport implements ProviderGateway {
         params: Record<string, string | number>,
         signal: AbortSignal,
         endpoint?: string,
+        onRows?: MovieBatch,
         relocated = false
     ): Promise<unknown> {
         const service = await this.locator.locate(signal);
@@ -172,12 +175,21 @@ export class DeviceServiceTransport implements ProviderGateway {
                 route,
                 params,
                 signal,
-                endpoint
+                endpoint,
+                onRows
             );
         } catch (error) {
             if (relocated || signal.aborted || !relocatable(error)) throw error;
             this.locator.invalidate(service);
-            return this.request(source, route, params, signal, endpoint, true);
+            return this.request(
+                source,
+                route,
+                params,
+                signal,
+                endpoint,
+                onRows,
+                true
+            );
         }
     }
     clear() {

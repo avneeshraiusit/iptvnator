@@ -17,6 +17,7 @@ import { relayPlaylist } from './playlist-relay';
 import { UpstreamError, UpstreamFetch, UpstreamOpen } from './upstream';
 
 export interface RouteContext {
+    readonly rawMovies?: boolean;
     readonly query: ProviderQuery;
     /** The registered provider URL. */
     readonly target: string;
@@ -80,7 +81,11 @@ export const MAX_PROVIDER_TEXT_BYTES = 4 * 1024 * 1024;
 async function providerBody(
     context: RouteContext,
     url: string,
-    request: { headers?: Record<string, string>; timeoutMs: number }
+    request: {
+        headers?: Record<string, string>;
+        timeoutMs: number;
+        connectedIdleMs?: number;
+    }
 ) {
     const download = new Cancellation();
     context.cancel.on(() => download.cancel());
@@ -88,7 +93,9 @@ async function providerBody(
         const response = await context.open(url, {
             headers: request.headers,
             timeoutMs: request.timeoutMs,
+            connectedIdleMs: request.connectedIdleMs,
             maxBytes: context.maxBytes,
+            keepBoundedPrefix: context.rawMovies,
             cancel: download,
         });
         return {
@@ -137,6 +144,11 @@ export const xtreamRoute: ProviderRoute = async (context) => {
             withParams(request.url, request.params),
             {
                 ...request,
+                // Some panels start the JSON array before assembling its entries.
+                connectedIdleMs:
+                    request.params?.action === 'get_vod_streams'
+                        ? PROVIDER_REQUEST_TIMEOUT_MS.playlist
+                        : undefined,
                 // Node sends no User-Agent, and some panels challenge generic clients.
                 headers: request.headers ?? {
                     'User-Agent': XTREAM_CLIENT_USER_AGENT,

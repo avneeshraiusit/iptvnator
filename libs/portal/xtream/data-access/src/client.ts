@@ -12,7 +12,8 @@ export interface XtreamConnection {
 }
 export type XtreamWireRequest = (
     params: Record<string, string | number>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    onRows?: (batch: Record<string, unknown>[]) => void
 ) => Promise<unknown>;
 /** The provider answered, but this account cannot stream; retrying will not help. */
 export class XtreamAccountError extends Error {
@@ -92,17 +93,18 @@ export class XtreamClient extends XtreamEpgNormalizer {
     request(
         action: string,
         params: Record<string, string | number>,
-        signal: AbortSignal
+        signal: AbortSignal,
+        onRows?: (batch: Record<string, unknown>[]) => void
     ) {
-        return this.send(
-            {
-                ...(action ? { action } : {}),
-                username: this.connection.username?.trim() ?? '',
-                password: this.connection.password?.trim() ?? '',
-                ...params,
-            },
-            signal
-        );
+        const requestParams = {
+            ...(action ? { action } : {}),
+            username: this.connection.username?.trim() ?? '',
+            password: this.connection.password?.trim() ?? '',
+            ...params,
+        };
+        return onRows
+            ? this.send(requestParams, signal, onRows)
+            : this.send(requestParams, signal);
     }
     stream(
         kind: 'live' | 'movie' | 'series',

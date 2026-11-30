@@ -3,6 +3,7 @@ import { randomBytes, timingSafeEqual } from 'crypto';
 import {
     PROVIDER_GATEWAY_TOKEN_REJECTED,
     PROVIDER_TARGET_NOT_FOUND,
+    XTREAM_MOVIE_STREAM_TYPE,
     type ProviderQuery,
 } from '@iptvnator/shared/interfaces/provider-gateway';
 import { Cancellation } from './cancellation';
@@ -63,11 +64,20 @@ function send(res: http.ServerResponse, status: number, body: unknown) {
 }
 
 /** A provider failure after the reply started can only end it early. */
-function relay(res: http.ServerResponse, reply: StreamedRouteReply) {
-    res.writeHead(reply.status, JSON_HEADERS);
-    res.write(reply.prefix);
+function relay(
+    res: http.ServerResponse,
+    reply: StreamedRouteReply,
+    rawMovies: boolean
+) {
+    res.writeHead(
+        reply.status,
+        rawMovies
+            ? { ...JSON_HEADERS, 'Content-Type': XTREAM_MOVIE_STREAM_TYPE }
+            : JSON_HEADERS
+    );
+    if (!rawMovies) res.write(reply.prefix);
     reply.payload.on('error', () => res.destroy());
-    reply.payload.on('end', () => res.end(reply.suffix));
+    reply.payload.on('end', () => res.end(rawMovies ? '' : reply.suffix));
     reply.payload.pipe(res, { end: false });
 }
 
@@ -198,9 +208,14 @@ export function createProviderService(
             return;
         }
         const cancel = new Cancellation();
+        const rawMovies =
+            url.pathname === '/xtream' &&
+            url.searchParams.get('action') === 'get_vod_streams' &&
+            req.headers.accept === XTREAM_MOVIE_STREAM_TYPE;
         const disconnected = () => cancel.cancel();
         res.on('close', disconnected);
         const reply = await route({
+            rawMovies,
             query: queryOf(url),
             target,
             cancel,
@@ -219,7 +234,7 @@ export function createProviderService(
             }
             // Leaving mid-relay still cancels the provider request.
             res.on('finish', () => res.removeListener('close', disconnected));
-            relay(res, reply);
+            relay(res, reply, rawMovies);
             return;
         }
         res.removeListener('close', disconnected);

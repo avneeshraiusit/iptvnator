@@ -14,7 +14,7 @@ export function GridGuide({ tv, close }: { tv: TvModel; close: () => void }) {
         { view: 'live', kind: 'live', category, page: 0, query: '' },
         client,
         tv.ready,
-        tv.data.activeId,
+        tv.data,
         () => undefined,
         'provider'
     );

@@ -96,7 +96,29 @@ The TV client allows 310 seconds for an M3U `parse` response and for a whole
 Xtream catalog list (`get_live_streams`, `get_vod_streams`, `get_series`),
 including the backend download, parsing and response transfer: a large
 provider keeps sending such a list well past 35 seconds, and the TV then
-showed "Could not load titles". Target registration and other portal requests
+showed "Could not load titles". Separately, the LG on-device service gives a
+connected Xtream provider up to 120 seconds of inactivity on `get_vod_streams`,
+including pauses after the first bytes. The connection timeout remains 30 seconds.
+If the separate movie-category lookup fails, Movies keeps the loaded titles
+and last known labels and displays a notice. A fresh first page retries the labels;
+scrolling through the same list does not repeatedly wait for a failed lookup.
+On LG's device gateway, Movies requests category labels and movie rows in parallel.
+The first complete titles are playable in provider order while more arrive; the
+selected sort applies when the stream stops. The app skips individually framed
+invalid entries. If it loses framing, the connection drops, or the decoded size
+limit is hit, it keeps verified titles and labels the result partial. It never
+guesses the end of an unfinished movie or automatically downloads every category.
+The device service only streams raw rows to clients requesting the movie-list
+media type; its ordinary JSON reply and the optional home server are unchanged.
+If the whole movie list is unreadable and no usable titles have arrived, the TV
+offers the provider's movie categories when available. Picking one requests
+`get_vod_streams` with `category_id`; only the last selected category is cached.
+Sorting, search and paging then apply to that category, not the full directory.
+A partial reply is never shown as a complete list. **Retry loading** on the
+all-categories screen explicitly retries the full list. A provider refusal
+(for example, HTTP 403) does not trigger this recovery.
+If Movies itself fails, the screen identifies the source type, transport and elapsed
+time without showing provider URLs or raw error text. Target registration and other portal requests
 use 35 seconds. The accompanying Docker proxy allows 300 seconds to
 receive the backend's response after a playlist request. The TV transport opts
 into playlist heartbeats when its backend is hosted through Cloudflare.

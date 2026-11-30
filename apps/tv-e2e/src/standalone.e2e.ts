@@ -66,6 +66,150 @@ test('an M3U playlist is downloaded and parsed on the TV without a home server',
     expect(viaBackend).toEqual([]);
 });
 
+test('Xtream movies still play when only category names are unavailable', async ({
+    page,
+}) => {
+    await start(page);
+    await page.route(`${xtream}/player_api.php?**`, async (route) => {
+        if (
+            new URL(route.request().url()).searchParams.get('action') !==
+            'get_vod_categories'
+        )
+            return route.fallback();
+        await route.fulfill({
+            status: 503,
+            headers: { 'Access-Control-Allow-Origin': '*' },
+        });
+    });
+    await addSource(page, 'xtream', { backend: '' });
+    await nav(page, 'Movies');
+    await expect(
+        page.getByText(/Movie category names are unavailable/)
+    ).toBeVisible();
+    await playFirstMovie(page);
+});
+
+test('a refused Xtream movie list reports status, transport and time without exposing provider text', async ({
+    page,
+}) => {
+    await start(page);
+    await page.route(`${xtream}/player_api.php?**`, async (route) => {
+        if (
+            new URL(route.request().url()).searchParams.get('action') !==
+            'get_vod_streams'
+        )
+            return route.fallback();
+        await route.fulfill({
+            status: 403,
+            headers: { 'Access-Control-Allow-Origin': '*' },
+            body: 'Synthetic private provider detail',
+        });
+    });
+    await addSource(page, 'xtream', { backend: '' });
+    await page
+        .getByRole('navigation')
+        .getByRole('button', { name: 'Movies', exact: true })
+        .click();
+    await expect(
+        page
+            .getByText(
+                /Xtream movie list \(direct\) failed after \d+s: request status 403/
+            )
+            .first()
+    ).toBeVisible();
+    await expect(
+        page.getByText('Synthetic private provider detail')
+    ).toHaveCount(0);
+    await expect(
+        page.getByText('No titles in this category.', { exact: false })
+    ).toHaveCount(0);
+});
+
+test('an unreadable full movie list offers category browsing and playback without a home server', async ({
+    page,
+}) => {
+    await start(page);
+    let recoverFull = false;
+    let full = 0;
+    const scoped: string[] = [];
+    const movie = {
+        stream_id: 7,
+        name: 'Synthetic category movie',
+        category_id: '17',
+        container_extension: 'webm',
+        direct_source: `${xtream}/tv-test-media.webm`,
+    };
+    await page.route(`${xtream}/player_api.php?**`, async (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        const options = {
+            headers: { 'Access-Control-Allow-Origin': '*' },
+        };
+        switch (params.get('action')) {
+            case 'get_vod_streams': {
+                const id = params.get('category_id');
+                if (!id) {
+                    full++;
+                    if (!recoverFull)
+                        return route.fulfill({
+                            ...options,
+                            body: '[{"stream_id":',
+                        });
+                } else scoped.push(id);
+                return route.fulfill({ ...options, json: [movie] });
+            }
+            case 'get_vod_categories':
+                return route.fulfill({
+                    ...options,
+                    json: [
+                        {
+                            category_id: '17',
+                            category_name: 'Fixture films',
+                        },
+                    ],
+                });
+            case 'get_vod_info':
+                return route.fulfill({
+                    ...options,
+                    json: { info: {}, movie_data: movie },
+                });
+            default:
+                return route.fallback();
+        }
+    });
+    await addSource(page, 'xtream', { backend: '' });
+    await nav(page, 'Movies');
+    await expect(page.getByText(/Choose a movie category/)).toBeVisible();
+    const attempts = full;
+    expect(scoped).toEqual([]);
+    await page.getByRole('combobox', { name: 'Category', exact: true }).click();
+    await page
+        .getByRole('option', { name: 'Fixture films', exact: true })
+        .click();
+    const card = page
+        .locator('.poster-grid .poster-card')
+        .filter({ hasText: movie.name });
+    await card.click();
+    await page.getByRole('button', { name: 'Watch now' }).click();
+    await expect
+        .poll(() =>
+            page
+                .locator('video')
+                .evaluate((video) => (video as HTMLVideoElement).currentTime)
+        )
+        .toBeGreaterThan(0.3);
+    expect(scoped).toEqual(['17']);
+    expect(full).toBe(attempts);
+    await page.keyboard.press('Escape');
+    await nav(page, 'Movies');
+    await expect(page.getByText(/Choose a movie category/)).toBeVisible();
+    recoverFull = true;
+    await page
+        .getByRole('button', { name: 'Retry loading', exact: true })
+        .click();
+    await expect(card).toBeVisible();
+    await expect(page.getByText(/Choose a movie category/)).toHaveCount(0);
+});
+
 test('Stalker explains that this TV needs a home server for MAG portals', async ({
     page,
 }) => {

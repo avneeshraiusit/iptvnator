@@ -1,4 +1,12 @@
-import { PROVIDER_GATEWAY_TOKEN_REJECTED } from '@iptvnator/shared/interfaces/provider-gateway';
+import {
+    PROVIDER_GATEWAY_TOKEN_REJECTED,
+    XTREAM_MOVIE_STREAM_TYPE,
+} from '@iptvnator/shared/interfaces/provider-gateway';
+import {
+    PartialMovieListError,
+    readMovieArray,
+    type MovieBatch,
+} from './movie-array-stream';
 import { httpUrl, Source } from '@iptvnator/tv/util';
 import {
     PROVIDER_CLIENT_TIMEOUT_MS,
@@ -21,8 +29,9 @@ export class ProviderTransport implements ProviderGateway {
         signal: AbortSignal,
         {
             timeoutMs = PROVIDER_CLIENT_TIMEOUT_MS.portal,
+            onRows,
             ...init
-        }: RequestInit & { timeoutMs?: number } = {}
+        }: RequestInit & { timeoutMs?: number; onRows?: MovieBatch } = {}
     ): Promise<unknown> {
         const controller = new AbortController();
         const cancel = () => controller.abort();
@@ -39,6 +48,7 @@ export class ProviderTransport implements ProviderGateway {
                         ? { Authorization: `Bearer ${this.accessToken}` }
                         : {}),
                     ...init?.headers,
+                    ...(onRows ? { Accept: XTREAM_MOVIE_STREAM_TYPE } : {}),
                 },
             });
             if (!response.ok) {
@@ -53,10 +63,24 @@ export class ProviderTransport implements ProviderGateway {
                     body?.code === PROVIDER_GATEWAY_TOKEN_REJECTED.code
                 );
             }
+            if (
+                onRows &&
+                response.headers?.get('content-type') ===
+                    XTREAM_MOVIE_STREAM_TYPE
+            )
+                return {
+                    payload: await readMovieArray(response, signal, onRows),
+                };
             const value = await response.json().catch((error: unknown) => {
                 if (controller.signal.aborted) throw error;
                 // The reply broke off: the provider failed, not the gateway.
-                throw new ProviderRequestError(502, true);
+                throw new ProviderRequestError(
+                    502,
+                    true,
+                    false,
+                    false,
+                    error instanceof SyntaxError ? 'invalid-json' : 'incomplete'
+                );
             });
             if (
                 value?.type === 'ERROR' ||
@@ -65,9 +89,26 @@ export class ProviderTransport implements ProviderGateway {
             )
                 throw new ProviderRequestError(
                     Number(value?.status) || 502,
-                    true
+                    true,
+                    false,
+                    false,
+                    value?.code === 'ETIMEDOUT' ? 'timeout' : undefined
                 );
             return value;
+        } catch (error) {
+            if (
+                controller.signal.aborted &&
+                !signal.aborted &&
+                !(error instanceof PartialMovieListError)
+            )
+                throw new ProviderRequestError(
+                    504,
+                    false,
+                    false,
+                    false,
+                    'timeout'
+                );
+            throw error;
         } finally {
             clearTimeout(timer);
             signal.removeEventListener('abort', cancel);
@@ -95,6 +136,7 @@ export class ProviderTransport implements ProviderGateway {
         params: Record<string, string | number>,
         signal: AbortSignal,
         endpoint = source.endpoint ?? source.url,
+        onRows?: MovieBatch,
         repaired = false
     ): Promise<unknown> {
         const targetId = await this.target(endpoint, signal);
@@ -110,7 +152,7 @@ export class ProviderTransport implements ProviderGateway {
             result = (await this.json(
                 `${this.backend.replace(/\/$/, '')}/${route}?${query}`,
                 signal,
-                { timeoutMs: providerClientTimeout(route, params) }
+                { timeoutMs: providerClientTimeout(route, params), onRows }
             )) as { payload?: unknown };
         } catch (error) {
             if (
@@ -128,6 +170,7 @@ export class ProviderTransport implements ProviderGateway {
                     params,
                     signal,
                     endpoint,
+                    onRows,
                     true
                 );
             }

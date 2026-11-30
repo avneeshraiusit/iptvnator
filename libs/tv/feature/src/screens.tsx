@@ -184,10 +184,17 @@ export function CatalogScreen({ tv }: { tv: TvModel }) {
         <>
             <div class="catalog-filters">
                 <label>
-                    Search this source
+                    {tv.catalog.movieCategoryOnly
+                        ? 'Search this category'
+                        : 'Search this source'}
                     <input
                         type="search"
-                        aria-label="Search this source"
+                        aria-label={
+                            tv.catalog.movieCategoryOnly
+                                ? 'Search this category'
+                                : 'Search this source'
+                        }
+                        disabled={tv.catalog.movieCategoryOnly && !r.category}
                         value={r.query}
                         onInput={(e) =>
                             tv.setRoute({
@@ -242,6 +249,27 @@ export function CatalogScreen({ tv }: { tv: TvModel }) {
                 ) : null}
             </div>
             <CatalogSortNotice tv={tv} />
+            {tv.catalog.movieLoading ? (
+                <p class="muted" role="status">
+                    Loading more movies. Available titles can be played now; the
+                    selected sort applies when loading finishes.
+                </p>
+            ) : tv.catalog.moviePartial ? (
+                <p role="status">
+                    Partial movie list. You can play these titles, choose a
+                    category, or{' '}
+                    <button onClick={tv.retryConnection}>
+                        Retry movie list
+                    </button>
+                    .
+                </p>
+            ) : null}
+            {tv.catalog.categoryNamesUnavailable ? (
+                <p class="muted" role="status">
+                    Movie category names are unavailable. You can still browse
+                    and play the loaded titles.
+                </p>
+            ) : null}
             <VirtualCollection
                 key={tv.catalogKey}
                 layout={r.kind === 'live' ? 'stations' : 'posters'}
@@ -249,12 +277,20 @@ export function CatalogScreen({ tv }: { tv: TvModel }) {
                 more={tv.hasMore}
                 busy={tv.catalogBusy}
                 error={tv.catalogError}
-                loadMore={tv.loadMore}
+                loadMore={
+                    tv.catalog.movieCategoryOnly && !r.category
+                        ? tv.retryConnection
+                        : tv.loadMore
+                }
                 restoreKey={tv.restoreKey}
                 restoreScroll={tv.restoreScroll}
                 render={(item) => <Poster item={item} open={tv.open} />}
             />
-            {!tv.busy && !list.length ? (
+            {!tv.busy &&
+            !tv.catalog.movieLoading &&
+            !tv.catalog.moviePartial &&
+            !tv.catalogError &&
+            !list.length ? (
                 <Empty>
                     No titles in this category. Try another category or search.
                 </Empty>

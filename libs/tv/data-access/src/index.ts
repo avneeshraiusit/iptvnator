@@ -7,9 +7,11 @@ import { M3uProvider } from './m3u';
 export * from './storage';
 export * from './player';
 export { ProviderTransport };
+export { MovieCategoryBrowseError } from './xtream-movie-catalog';
 export { XtreamAccountError } from '@iptvnator/portal/xtream/client';
 export {
     PROVIDER_CLIENT_TIMEOUT_MS,
+    InvalidMovieListError,
     ProviderRequestError,
     ProviderUnavailableError,
     type ProviderGateway,
